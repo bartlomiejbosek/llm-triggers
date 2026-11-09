@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Osobne konto Codexa i sesja GNU Screen dla każdego projektu.
+set -euo pipefail
+umask 077
+
+usage() {
+    cat <<'EOF'
+Użycie: mycodex NAZWA_PROJEKTU
+
+Tworzy ~/.mycodex/NAZWA_PROJEKTU i screen codex-NAZWA_PROJEKTU.
+Przy pierwszym logowaniu pokazuje adres i kod urządzenia do zatwierdzenia
+w przeglądarce. Codex zapisuje tokeny OAuth, nie login i hasło.
+Logowanie i praca z modelem wymagają internetu.
+
+Kolejne wywołanie dołącza do działającego screena. Jeśli screen zakończono,
+uruchamia nowego Codexa na tym samym koncie, w zapamiętanym katalogu roboczym.
+Katalogiem roboczym jest katalog pierwszego wywołania dla danego projektu.
+
+Odłącz screen: Ctrl+A, następnie D. Powrót: mycodex NAZWA_PROJEKTU.
+Nazwa: 1–64 znaków ASCII, litery/cyfry oraz . _ -, początek: litera/cyfra.
+MYCODEX_ROOT pozwala zmienić katalog przechowywania profili.
+EOF
+}
+
+fail() {
+    printf 'mycodex: %s\n' "$*" >&2
+    exit 1
+}
+
+pause_on_error() {
+    if [[ -t 0 ]]; then
+        read -r -p 'Naciśnij Enter, aby zamknąć ten screen. ' _ || true
+    fi
+}
+
+# Wywoływane wyłącznie jako okno screena utworzone poniżej.
+run_session() {
+    local project_name=$1 project_dir=$2 work_dir=$3 status
+    local -a codex_command=(
+        env -u OPENAI_API_KEY -u CODEX_API_KEY -u CODEX_ACCESS_TOKEN
+        "CODEX_HOME=$project_dir" "CODEX_SQLITE_HOME=$project_dir"
+        codex -c 'cli_auth_credentials_store="file"'
+        -c 'forced_login_method="chatgpt"'
+    )
+
+    if ! cd -- "$work_dir"; then
+        printf 'mycodex: katalog roboczy już nie istnieje: %s\n' "$work_dir" >&2
+        pause_on_error
+        return 1
+    fi
+
+    printf 'Projekt: %s\nKatalog roboczy: %s\nProfil: %s\n' \
+        "$project_name" "$work_dir" "$project_dir"
+
+    if ! "${codex_command[@]}" login status >/dev/null 2>&1; then
+        printf '\nZaloguj właściwe konto ChatGPT pod adresem pokazanym przez Codexa.\n'
+        printf 'Kod możesz zatwierdzić w przeglądarce na innym komputerze.\n\n'
+        if "${codex_command[@]}" login --device-auth; then
+            :
+        else
+            status=$?
+            printf '\nmycodex: logowanie nie powiodło się (kod %s).\n' "$status" >&2
+            printf 'Sprawdź sieć i włącz logowanie kodem urządzenia w ustawieniach ChatGPT.\n' >&2
+            printf 'Ponowne wywołanie mycodex pozwoli spróbować jeszcze raz.\n' >&2
+            pause_on_error
+            return "$status"
+        fi
+        if ! "${codex_command[@]}" login status >/dev/null 2>&1; then
+            printf 'mycodex: Codex nie potwierdził zapisanego logowania.\n' >&2
+            pause_on_error
+            return 1
+        fi
+    fi
+
+    if "${codex_command[@]}" --no-daemon; then
+        return 0
+    else
+        status=$?
+        printf '\nmycodex: Codex zakończył się błędem (kod %s).\n' "$status" >&2
+        pause_on_error
+        return "$status"
+    fi
+}
+
+if [[ ${1-} == --session ]]; then
+    [[ $# == 4 ]] || fail 'Nieprawidłowe wywołanie wewnętrzne.'
+    run_session "$2" "$3" "$4"
+    exit
+fi
+
+if [[ $# == 1 && ( $1 == --help || $1 == -h ) ]]; then
+    usage
+    exit 0
+fi
+[[ $# == 1 ]] || { usage >&2; exit 2; }
+project_name=$1
+[[ $project_name =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]] || \
+    fail 'Nieprawidłowa nazwa projektu. Zobacz mycodex --help.'
+
+for dependency in codex screen flock readlink; do
+    command -v "$dependency" >/dev/null 2>&1 || fail "Brak programu: $dependency"
+done
+
+profile_root=${MYCODEX_ROOT:-${HOME:?Brak zmiennej HOME}/.mycodex}
+mkdir -p -- "$profile_root"
+profile_root=$(readlink -f -- "$profile_root")
+project_dir=$profile_root/$project_name
+[[ ! -L $project_dir ]] || fail "Katalog profilu jest dowiązaniem: $project_dir"
+mkdir -p -- "$project_dir"
+chmod 700 -- "$project_dir"
+session_name=codex-$project_name
+script_path=$(readlink -f -- "${BASH_SOURCE[0]}")
+
+# Blokada zapobiega utworzeniu dwóch screenów przy równoczesnym wywołaniu.
+exec {session_lock_fd}>"$project_dir/.screen.lock"
+flock "$session_lock_fd"
+
+if [[ ! -f $project_dir/workdir ]]; then
+    # NUL pozwala zachować również nietypowe znaki w ścieżce katalogu.
+    printf '%s\0' "$PWD" >"$project_dir/workdir"
+fi
+IFS= read -r -d '' work_dir <"$project_dir/workdir" || \
+    fail "Nie można odczytać katalogu roboczego z $project_dir/workdir"
+
+find_session() {
+    local listing line candidate
+    local -a matches=()
+    listing=$(LC_ALL=C screen -ls 2>/dev/null || true)
+    while IFS= read -r line; do
+        read -r candidate _ <<<"$line"
+        if [[ $candidate =~ ^[0-9]+\. && ${candidate#*.} == "$session_name" &&
+              ( $line == *'(Attached)'* || $line == *'(Detached)'* ) ]]; then
+            matches+=("$candidate")
+        fi
+    done <<<"$listing"
+    ((${#matches[@]} <= 1)) || \
+        fail "Istnieje kilka sesji $session_name. Sprawdź screen -ls."
+    if ((${#matches[@]} == 1)); then
+        printf '%s\n' "${matches[0]}"
+    fi
+}
+
+session_id=$(find_session)
+if [[ -z $session_id ]]; then
+    [[ -d $work_dir ]] || fail "Katalog roboczy już nie istnieje: $work_dir"
+    printf 'Uruchamiam screen %s (projekt: %s).\n' "$session_name" "$work_dir"
+    (
+        # Proces screena nie może odziedziczyć blokady uruchamiania.
+        exec {session_lock_fd}>&-
+        screen -dmS "$session_name" -t codex \
+            bash "$script_path" --session "$project_name" "$project_dir" "$work_dir"
+    )
+    for ((attempt = 0; attempt < 20; attempt++)); do
+        session_id=$(find_session)
+        [[ -z $session_id ]] || break
+        sleep 0.05
+    done
+    [[ -n $session_id ]] || fail "Nie udało się uruchomić screena $session_name."
+fi
+
+flock -u "$session_lock_fd"
+exec {session_lock_fd}>&-
+printf 'Dołączam do %s. Odłączenie: Ctrl+A, następnie D.\n' "$session_id"
+exec screen -x "$session_id"
