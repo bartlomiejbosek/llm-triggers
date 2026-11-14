@@ -18,6 +18,7 @@ uruchamia nowego Claude'a na tym samym koncie, w zapamiętanym katalogu roboczym
 Katalogiem roboczym jest katalog pierwszego wywołania dla danego projektu.
 
 Odłącz screen: Ctrl+A, następnie D. Powrót: myclaude NAZWA_PROJEKTU.
+Raportowanie myszy jest wyłączone; zaznaczanie obsługuje terminal.
 Nazwa: 1–64 znaków ASCII, litery/cyfry oraz . _ -, początek: litera/cyfra.
 MYCLAUDE_ROOT pozwala zmienić katalog przechowywania profili.
 EOF
@@ -106,7 +107,7 @@ project_name=$1
 [[ $project_name =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]] || \
     fail 'Nieprawidłowa nazwa projektu. Zobacz myclaude --help.'
 
-for dependency in claude screen flock readlink; do
+for dependency in claude screen flock readlink python3; do
     command -v "$dependency" >/dev/null 2>&1 || fail "Brak programu: $dependency"
 done
 
@@ -119,6 +120,8 @@ mkdir -p -- "$project_dir"
 chmod 700 -- "$project_dir"
 session_name=claude-$project_name
 script_path=$(readlink -f -- "${BASH_SOURCE[0]}")
+mouse_guard=${script_path%/*}/screen_no_mouse.py
+[[ -f $mouse_guard ]] || fail "Brak pliku: $mouse_guard"
 
 # Blokada zapobiega utworzeniu dwóch screenów przy równoczesnym wywołaniu.
 exec {session_lock_fd}>"$project_dir/.screen.lock"
@@ -170,4 +173,5 @@ fi
 flock -u "$session_lock_fd"
 exec {session_lock_fd}>&-
 printf 'Dołączam do %s. Odłączenie: Ctrl+A, następnie D.\n' "$session_id"
-exec screen -x "$session_id"
+# Filtr blokuje raportowanie myszy także po dołączeniu do działającej sesji.
+exec python3 "$mouse_guard" "$session_id"
