@@ -19,6 +19,9 @@ Katalogiem roboczym jest katalog pierwszego wywołania dla danego projektu.
 
 Odłącz screen: Ctrl+A, następnie D. Powrót: myclaude NAZWA_PROJEKTU.
 Raportowanie myszy jest wyłączone; zaznaczanie obsługuje terminal.
+Historia: kółko myszy lub Shift+PageUp w terminalu.
+Historia screena (także po ponownym dołączeniu): Ctrl+A, [, potem PageUp;
+g przechodzi na początek, Esc wraca do rozmowy. Bufor: 50000 linii.
 Nazwa: 1–64 znaków ASCII, litery/cyfry oraz . _ -, początek: litera/cyfra.
 MYCLAUDE_ROOT pozwala zmienić katalog przechowywania profili.
 EOF
@@ -47,6 +50,8 @@ run_session() {
         -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX
         -u CLAUDE_CODE_USE_FOUNDRY
         "CLAUDE_CONFIG_DIR=$project_dir"
+        # Klasyczny renderer zapisuje rozmowę w historii terminala/screena.
+        "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1"
         claude --settings '{"forceLoginMethod":"claudeai"}'
     )
 
@@ -159,7 +164,7 @@ if [[ -z $session_id ]]; then
     (
         # Proces screena nie może odziedziczyć blokady uruchamiania.
         exec {session_lock_fd}>&-
-        screen -dmS "$session_name" -t claude \
+        screen -h 50000 -dmS "$session_name" -t claude \
             bash "$script_path" --session "$project_name" "$project_dir" "$work_dir"
     )
     for ((attempt = 0; attempt < 20; attempt++)); do

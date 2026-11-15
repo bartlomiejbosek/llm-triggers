@@ -18,6 +18,12 @@ Katalogiem roboczym jest katalog pierwszego wywołania dla danego projektu.
 
 Odłącz screen: Ctrl+A, następnie D. Powrót: mycodex NAZWA_PROJEKTU.
 Raportowanie myszy jest wyłączone; zaznaczanie obsługuje terminal.
+Historia: kółko myszy lub Shift+PageUp w terminalu.
+Historia screena (także po ponownym dołączeniu): Ctrl+A, [, potem PageUp;
+g przechodzi na początek, Esc wraca do rozmowy. Bufor: 50000 linii.
+Shift+Enter wstawia nową linię w terminalach z rozszerzonym trybem klawiatury.
+W xfce4-terminal użyj Ctrl+J; Shift+Enter jest wysyłany jak zwykły Enter.
+Aby używać Shift+Enter, uruchom tę samą sesję: xterm -e mycodex NAZWA_PROJEKTU.
 Nazwa: 1–64 znaków ASCII, litery/cyfry oraz . _ -, początek: litera/cyfra.
 MYCODEX_ROOT pozwala zmienić katalog przechowywania profili.
 EOF
@@ -73,7 +79,8 @@ run_session() {
         fi
     fi
 
-    if "${codex_command[@]}" --no-daemon; then
+    # Historia musi trafiać do screena, a nie do pełnoekranowego widoku TUI.
+    if "${codex_command[@]}" --no-daemon --no-alt-screen; then
         return 0
     else
         status=$?
@@ -150,7 +157,7 @@ if [[ -z $session_id ]]; then
     (
         # Proces screena nie może odziedziczyć blokady uruchamiania.
         exec {session_lock_fd}>&-
-        screen -dmS "$session_name" -t codex \
+        screen -h 50000 -dmS "$session_name" -t codex \
             bash "$script_path" --session "$project_name" "$project_dir" "$work_dir"
     )
     for ((attempt = 0; attempt < 20; attempt++)); do
@@ -167,4 +174,4 @@ printf 'Dołączam do %s. Odłączenie: Ctrl+A, następnie D.\n' "$session_id"
 
 # Reset przed dołączeniem nie wystarcza: screen odtwarza tryby aplikacji.
 # Filtr działa przez całe połączenie, również dla już uruchomionego Codexa.
-exec python3 "$mouse_guard" "$session_id"
+exec python3 "$mouse_guard" --extended-keys "$session_id"
