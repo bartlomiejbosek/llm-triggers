@@ -1,22 +1,99 @@
 #!/usr/bin/env bash
-# Dodaje katalog skryptów do PATH w nowych sesjach Basha.
+# Konfiguruje PATH i za zgodą użytkownika instaluje brakujące CLI.
 set -euo pipefail
 
 script_path=$(readlink -f -- "${BASH_SOURCE[0]}")
 script_dir=$(dirname -- "$script_path")
 bashrc=${HOME:?Brak zmiennej HOME}/.bashrc
+local_prefix=$HOME/.local
 
-# Cytowanie Basha chroni ścieżki zawierające spacje i znaki specjalne.
-printf -v quoted_dir '%q' "$script_dir"
-printf -v path_entry \
-    'case ":${PATH-}:" in *:%s:*) ;; *) export PATH=%s${PATH:+:$PATH} ;; esac' \
-    "$quoted_dir" "$quoted_dir"
+configure_path() {
+    local directory=$1 quoted_dir path_entry
+    # Cytowanie Basha chroni ścieżki zawierające spacje i znaki specjalne.
+    printf -v quoted_dir '%q' "$directory"
+    printf -v path_entry \
+        'case ":${PATH-}:" in *:%s:*) ;; *) export PATH=%s${PATH:+:$PATH} ;; esac' \
+        "$quoted_dir" "$quoted_dir"
 
-if [[ -f $bashrc ]] && grep -Fqx -- "$path_entry" "$bashrc"; then
-    printf 'Katalog jest już skonfigurowany w %s.\n' "$bashrc"
-else
-    printf '\n# llm-triggers: mycodex i myclaude\n%s\n' "$path_entry" >>"$bashrc"
-    printf 'Dodano %s do PATH w %s.\n' "$script_dir" "$bashrc"
-fi
+    if [[ -f $bashrc ]] && grep -Fqx -- "$path_entry" "$bashrc"; then
+        printf 'Katalog %s jest już skonfigurowany w %s.\n' "$directory" "$bashrc"
+    else
+        printf '\n# llm-triggers: mycodex i myclaude\n%s\n' "$path_entry" >>"$bashrc"
+        printf 'Dodano %s do PATH w %s.\n' "$directory" "$bashrc"
+    fi
+
+    # Sprawdzanie CLI uwzględnia również programy z ~/.local/bin.
+    case ":${PATH-}:" in
+        *:"$directory":*) ;;
+        *) export PATH=$directory${PATH:+:$PATH} ;;
+    esac
+}
+
+install_codex() (
+    command -v npm >/dev/null 2>&1 || {
+        printf 'install.sh: instalacja Codexa wymaga npm. Zainstaluj Node.js i npm, a następnie uruchom install.sh ponownie.\n' >&2
+        return 1
+    }
+    local npm_cache
+    # Cache npm tworzy twarde dowiązania, które na AFS mogą kończyć się EXDEV.
+    # Używamy /tmp wprost: również TMPDIR może wskazywać katalog na AFS.
+    npm_cache=$(mktemp -d /tmp/llm-triggers-codex.XXXXXXXXXX) || return 1
+    trap 'rm -rf -- "$npm_cache"' EXIT
+    # https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex
+    # Lokalny prefix pozwala instalować bez sudo.
+    npm install --global --prefix "$local_prefix" --cache "$npm_cache" @openai/codex@latest
+)
+
+install_claude() (
+    command -v curl >/dev/null 2>&1 || {
+        printf 'install.sh: instalacja Claude wymaga curl. Zainstaluj curl, a następnie uruchom install.sh ponownie.\n' >&2
+        return 1
+    }
+    local installer
+    installer=$(mktemp) || return 1
+    trap 'rm -f -- "$installer"' EXIT
+    # https://code.claude.com/docs/en/setup
+    # Uruchom instalator dopiero po pobraniu całego pliku.
+    curl -fsSL https://claude.ai/install.sh -o "$installer" || return 1
+    bash "$installer"
+)
+
+ensure_cli() {
+    local cli=$1 answer
+    if command -v "$cli" >/dev/null 2>&1; then
+        printf 'Program %s jest dostępny.\n' "$cli"
+        return 0
+    fi
+
+    printf '\nBrak programu: %s. Zainstalować go w %s? [t/N] ' "$cli" "$local_prefix"
+    if ! read -r answer; then
+        printf '\n'
+        answer=
+    fi
+    case "${answer,,}" in
+        t|tak|y|yes) ;;
+        *) printf 'Pominięto instalację %s.\n' "$cli"; return 0 ;;
+    esac
+
+    # Instalator nie może zużyć odpowiedzi na pytanie o następne CLI.
+    if ! "install_$cli" </dev/null; then
+        printf 'install.sh: instalacja %s nie powiodła się.\n' "$cli" >&2
+        return 1
+    fi
+    hash -r
+    if ! command -v "$cli" >/dev/null 2>&1; then
+        printf 'install.sh: po instalacji nadal brak programu %s w PATH.\n' "$cli" >&2
+        return 1
+    fi
+    printf 'Zainstalowano %s.\n' "$cli"
+}
+
+configure_path "$local_prefix/bin"
+configure_path "$script_dir"
+
+install_status=0
+ensure_cli codex || install_status=1
+ensure_cli claude || install_status=1
 
 printf 'Otwórz nowy terminal lub wykonaj: source ~/.bashrc\n'
+exit "$install_status"
