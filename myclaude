@@ -7,7 +7,7 @@ usage() {
     cat <<'EOF'
 Użycie: myclaude NAZWA_PROJEKTU
 
-Tworzy ~/.myclaude/NAZWA_PROJEKTU i screen claude-NAZWA_PROJEKTU.
+Tworzy ~/.myclaude/NAZWA_PROJEKTU i screen NAZWA_PROJEKTU-claude.
 Pierwsze logowanie pokazuje link: otwórz go w przeglądarce na dowolnym
 komputerze, zaloguj właściwe konto Claude i wklej kod do tego screena.
 Skrypt nie otwiera lokalnej przeglądarki podczas logowania.
@@ -125,7 +125,8 @@ project_dir=$profile_root/$project_name
 [[ ! -L $project_dir ]] || fail "Katalog profilu jest dowiązaniem: $project_dir"
 mkdir -p -- "$project_dir"
 chmod 700 -- "$project_dir"
-session_name=claude-$project_name
+session_name=$project_name-claude
+legacy_session_name=claude-$project_name
 script_path=$(readlink -f -- "${BASH_SOURCE[0]}")
 mouse_guard=${script_path%/*}/screen_no_mouse.py
 [[ -f $mouse_guard ]] || fail "Brak pliku: $mouse_guard"
@@ -147,7 +148,8 @@ find_session() {
     listing=$(LC_ALL=C screen -ls 2>/dev/null || true)
     while IFS= read -r line; do
         read -r candidate _ <<<"$line"
-        if [[ $candidate =~ ^[0-9]+\. && ${candidate#*.} == "$session_name" &&
+        if [[ $candidate =~ ^[0-9]+\. &&
+              ( ${candidate#*.} == "$session_name" || ${candidate#*.} == "$legacy_session_name" ) &&
               ( $line == *'(Attached)'* || $line == *'(Detached)'* ) ]]; then
             matches+=("$candidate")
         fi
@@ -160,6 +162,12 @@ find_session() {
 }
 
 session_id=$(find_session)
+# Zmień nazwę istniejącej sesji bez przerywania pracy Claude'a.
+if [[ -n $session_id && ${session_id#*.} != "$session_name" ]]; then
+    screen -S "$session_id" -X sessionname "$session_name" || \
+        fail "Nie można zmienić nazwy sesji $session_id na $session_name."
+    session_id=${session_id%%.*}.$session_name
+fi
 if [[ -z $session_id ]]; then
     [[ -d $work_dir ]] || fail "Katalog roboczy już nie istnieje: $work_dir"
     printf 'Uruchamiam screen %s (projekt: %s).\n' "$session_name" "$work_dir"

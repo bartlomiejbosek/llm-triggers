@@ -7,7 +7,7 @@ usage() {
     cat <<'EOF'
 Użycie: mycodex NAZWA_PROJEKTU
 
-Tworzy ~/.mycodex/NAZWA_PROJEKTU i screen codex-NAZWA_PROJEKTU.
+Tworzy ~/.mycodex/NAZWA_PROJEKTU i screen NAZWA_PROJEKTU-codex.
 Przy pierwszym logowaniu pokazuje adres i kod urządzenia do zatwierdzenia
 w przeglądarce. Codex zapisuje tokeny OAuth, nie login i hasło.
 Logowanie i praca z modelem wymagają internetu.
@@ -118,7 +118,8 @@ project_dir=$profile_root/$project_name
 [[ ! -L $project_dir ]] || fail "Katalog profilu jest dowiązaniem: $project_dir"
 mkdir -p -- "$project_dir"
 chmod 700 -- "$project_dir"
-session_name=codex-$project_name
+session_name=$project_name-codex
+legacy_session_name=codex-$project_name
 script_path=$(readlink -f -- "${BASH_SOURCE[0]}")
 mouse_guard=${script_path%/*}/screen_no_mouse.py
 [[ -f $mouse_guard ]] || fail "Brak pliku: $mouse_guard"
@@ -140,7 +141,8 @@ find_session() {
     listing=$(LC_ALL=C screen -ls 2>/dev/null || true)
     while IFS= read -r line; do
         read -r candidate _ <<<"$line"
-        if [[ $candidate =~ ^[0-9]+\. && ${candidate#*.} == "$session_name" &&
+        if [[ $candidate =~ ^[0-9]+\. &&
+              ( ${candidate#*.} == "$session_name" || ${candidate#*.} == "$legacy_session_name" ) &&
               ( $line == *'(Attached)'* || $line == *'(Detached)'* ) ]]; then
             matches+=("$candidate")
         fi
@@ -153,6 +155,12 @@ find_session() {
 }
 
 session_id=$(find_session)
+# Zmień nazwę istniejącej sesji bez przerywania pracy Codexa.
+if [[ -n $session_id && ${session_id#*.} != "$session_name" ]]; then
+    screen -S "$session_id" -X sessionname "$session_name" || \
+        fail "Nie można zmienić nazwy sesji $session_id na $session_name."
+    session_id=${session_id%%.*}.$session_name
+fi
 if [[ -z $session_id ]]; then
     [[ -d $work_dir ]] || fail "Katalog roboczy już nie istnieje: $work_dir"
     printf 'Uruchamiam screen %s (projekt: %s).\n' "$session_name" "$work_dir"
