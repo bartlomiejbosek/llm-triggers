@@ -52,7 +52,7 @@ read -r ignored || true
 [[ ${NPM_STATUS:-0} == 0 ]] || exit "$NPM_STATUS"
 [[ ${SKIP_BINARY:-0} == 0 ]] || exit 0
 mkdir -p "$HOME/.local/bin"
-printf '#!/bin/bash\nexit 0\n' >"$HOME/.local/bin/codex"
+printf '#!/bin/bash\n# release: %s\nexit 0\n' "${MOCK_RELEASE:-1}" >"$HOME/.local/bin/codex"
 chmod +x "$HOME/.local/bin/codex"
 ''')
         self.executable(self.bin / "curl", r'''
@@ -64,7 +64,7 @@ printf '%s\n' \
     '[[ ${CLAUDE_STATUS:-0} == 0 ]] || exit "$CLAUDE_STATUS"' \
     '[[ ${SKIP_BINARY:-0} == 0 ]] || exit 0' \
     'mkdir -p "$HOME/.local/bin"' \
-    'printf "#!/bin/bash\nexit 0\n" >"$HOME/.local/bin/claude"' \
+    'printf "#!/bin/bash\n# release: %s\nexit 0\n" "${MOCK_RELEASE:-1}" >"$HOME/.local/bin/claude"' \
     'chmod +x "$HOME/.local/bin/claude"' >"$4"
 exit "${CURL_STATUS:-0}"
 ''')
@@ -83,13 +83,15 @@ exit "${CURL_STATUS:-0}"
     def install_log(self):
         return self.log.read_text() if self.log.exists() else ""
 
-    def test_existing_programs_are_not_installed_or_prompted(self):
+    def test_existing_programs_are_updated_without_confirmation(self):
         for cli in ("codex", "claude"):
             self.executable(self.bin / cli)
-        result = self.run_script(answers="t\nt\n")
+        result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Zainstalować", result.stdout)
-        self.assertEqual(self.install_log(), "")
+        self.assertEqual(result.stdout.count("Zaktualizowano"), 2)
+        self.assertEqual(self.install_log().count("npm"), 1)
+        self.assertEqual(self.install_log().count("claude-installer"), 1)
 
     def test_local_programs_are_found_and_path_configuration_is_idempotent(self):
         for cli in ("codex", "claude"):
@@ -101,7 +103,8 @@ exit "${CURL_STATUS:-0}"
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertNotIn("Zainstalować", first.stdout + second.stdout)
         self.assertEqual(bashrc, (self.home / ".bashrc").read_text())
-        self.assertEqual(self.install_log(), "")
+        self.assertEqual(self.install_log().count("npm"), 2)
+        self.assertEqual(self.install_log().count("claude-installer"), 2)
         shell = subprocess.run(
             [str(self.bin / "bash"), "-c",
              'source "$HOME/.bashrc"; command -v codex claude mycodex myclaude'],
@@ -118,7 +121,7 @@ exit "${CURL_STATUS:-0}"
                 self.assertEqual(result.stdout.count("Pominięto instalację"), 2)
                 self.assertEqual(self.install_log(), "")
 
-    def test_confirmation_installs_both_and_repeat_run_skips_them(self):
+    def test_confirmation_installs_both_and_repeat_run_updates_them(self):
         result = self.run_script(answers="TAK\nyes\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count("Zainstalowano"), 2)
@@ -126,10 +129,17 @@ exit "${CURL_STATUS:-0}"
         self.assertIn(f"npm install --global --prefix {self.home}/.local --cache /tmp/llm-triggers-codex.", log)
         self.assertIn(" @openai/codex@latest\n", log)
         self.assertIn("claude-installer\n", log)
-        repeated = self.run_script(answers="t\nt\n")
+        for cli in ("codex", "claude"):
+            self.assertIn("# release: 1", (self.home / ".local/bin" / cli).read_text())
+        self.env["MOCK_RELEASE"] = "2"
+        repeated = self.run_script()
         self.assertEqual(repeated.returncode, 0, repeated.stderr)
         self.assertNotIn("Zainstalować", repeated.stdout)
-        self.assertEqual(log, self.install_log())
+        self.assertEqual(repeated.stdout.count("Zaktualizowano"), 2)
+        self.assertEqual(self.install_log().count("npm"), 2)
+        self.assertEqual(self.install_log().count("claude-installer"), 2)
+        for cli in ("codex", "claude"):
+            self.assertIn("# release: 2", (self.home / ".local/bin" / cli).read_text())
 
     def test_each_program_requires_its_own_confirmation(self):
         result = self.run_script(answers="n\nt\n")
@@ -139,7 +149,35 @@ exit "${CURL_STATUS:-0}"
         result = self.run_script(answers="Y\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.install_log().count("npm"), 1)
-        self.assertEqual(self.install_log().count("claude-installer"), 1)
+        self.assertEqual(self.install_log().count("claude-installer"), 2)
+
+    def test_update_does_not_consume_confirmation_for_missing_program(self):
+        self.executable(self.home / ".local/bin/codex")
+        result = self.run_script(answers="t\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Zaktualizowano codex", result.stdout)
+        self.assertIn("Zainstalowano claude", result.stdout)
+        self.assertEqual(result.stdout.count("Zainstalować"), 1)
+
+    def test_refusing_missing_program_does_not_block_update_of_other_program(self):
+        self.executable(self.home / ".local/bin/claude")
+        result = self.run_script(answers="n\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("npm", self.install_log())
+        self.assertIn("Pominięto instalację codex", result.stdout)
+        self.assertIn("Zaktualizowano claude", result.stdout)
+
+    def test_failed_update_is_reported_even_if_old_program_is_still_available(self):
+        for cli in ("codex", "claude"):
+            self.executable(self.home / ".local/bin" / cli)
+        self.env["NPM_STATUS"] = "23"
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("aktualizacja codex nie powiodła się", result.stderr)
+        self.assertNotIn("Zaktualizowano codex", result.stdout)
+        self.assertIn("Zaktualizowano claude", result.stdout)
+        self.assertTrue((self.home / ".local/bin/codex").exists())
+        self.assertFalse(Path(self.cache_log.read_text().strip()).exists())
 
     def test_failed_codex_install_does_not_block_claude(self):
         self.env["NPM_STATUS"] = "23"

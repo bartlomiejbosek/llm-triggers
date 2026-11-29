@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Konfiguruje PATH i za zgodą użytkownika instaluje brakujące CLI.
+# Aktualizuje dostępne CLI, a brakujące instaluje za zgodą użytkownika.
 set -euo pipefail
 
 script_path=$(readlink -f -- "${BASH_SOURCE[0]}")
@@ -59,25 +59,27 @@ install_claude() (
 )
 
 ensure_cli() {
-    local cli=$1 answer
+    local cli=$1 answer operation=instalacja completed=Zainstalowano
     if command -v "$cli" >/dev/null 2>&1; then
-        printf 'Program %s jest dostępny.\n' "$cli"
-        return 0
+        operation=aktualizacja
+        completed=Zaktualizowano
+        printf 'Program %s jest dostępny. Aktualizuję...\n' "$cli"
+    else
+        printf '\nBrak programu: %s. Zainstalować go w %s? [t/N] ' "$cli" "$local_prefix"
+        if ! read -r answer; then
+            printf '\n'
+            answer=
+        fi
+        case "${answer,,}" in
+            t|tak|y|yes) ;;
+            *) printf 'Pominięto instalację %s.\n' "$cli"; return 0 ;;
+        esac
     fi
 
-    printf '\nBrak programu: %s. Zainstalować go w %s? [t/N] ' "$cli" "$local_prefix"
-    if ! read -r answer; then
-        printf '\n'
-        answer=
-    fi
-    case "${answer,,}" in
-        t|tak|y|yes) ;;
-        *) printf 'Pominięto instalację %s.\n' "$cli"; return 0 ;;
-    esac
-
+    # Ponowne użycie instalatora pobiera bieżącą wersję również dla istniejącego CLI.
     # Instalator nie może zużyć odpowiedzi na pytanie o następne CLI.
     if ! "install_$cli" </dev/null; then
-        printf 'install.sh: instalacja %s nie powiodła się.\n' "$cli" >&2
+        printf 'install.sh: %s %s nie powiodła się.\n' "$operation" "$cli" >&2
         return 1
     fi
     hash -r
@@ -85,7 +87,7 @@ ensure_cli() {
         printf 'install.sh: po instalacji nadal brak programu %s w PATH.\n' "$cli" >&2
         return 1
     fi
-    printf 'Zainstalowano %s.\n' "$cli"
+    printf '%s %s.\n' "$completed" "$cli"
 }
 
 configure_path "$local_prefix/bin"
