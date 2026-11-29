@@ -29,7 +29,32 @@ configure_path() {
     esac
 }
 
+install_codex_standalone() (
+    command -v curl >/dev/null 2>&1 || {
+        printf 'install.sh: aktualizacja Codexa standalone wymaga curl. Zainstaluj curl, a następnie uruchom install.sh ponownie.\n' >&2
+        return 1
+    }
+    local installer
+    installer=$(mktemp) || return 1
+    trap 'rm -f -- "$installer"' EXIT
+    # https://developers.openai.com/codex/cli/
+    # Pobierz cały plik przed uruchomieniem, tak jak dla instalatora Claude.
+    curl -fsSL https://chatgpt.com/codex/install.sh -o "$installer" || return 1
+    CODEX_INSTALL_DIR="$local_prefix/bin" CODEX_NON_INTERACTIVE=1 \
+        sh "$installer" --release latest
+)
+
 install_codex() (
+    local codex_path standalone_binary
+    codex_path=$(command -v codex || true)
+    standalone_binary=${CODEX_HOME:-$HOME/.codex}/packages/standalone/current/bin/codex
+    # -ef rozpoznaje ten sam plik również przez względne dowiązania i symlink current.
+    # npm odmawia zastąpienia dowiązania należącego do instalatora standalone (EEXIST).
+    if [[ -n $codex_path && $codex_path -ef $standalone_binary ]]; then
+        install_codex_standalone
+        return $?
+    fi
+
     command -v npm >/dev/null 2>&1 || {
         printf 'install.sh: instalacja Codexa wymaga npm. Zainstaluj Node.js i npm, a następnie uruchom install.sh ponownie.\n' >&2
         return 1

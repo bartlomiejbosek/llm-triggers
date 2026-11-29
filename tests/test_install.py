@@ -30,7 +30,7 @@ class InstallTests(unittest.TestCase):
             "LC_ALL": "C.UTF-8",
         }
         # Tylko te narzędzia są prawdziwe; CLI i sieć są zawsze atrapami.
-        for command in ("bash", "readlink", "dirname", "grep", "mktemp", "rm", "mkdir", "chmod"):
+        for command in ("bash", "sh", "readlink", "dirname", "grep", "mktemp", "rm", "mkdir", "chmod", "ln"):
             (self.bin / command).symlink_to(shutil.which(command))
         self.executable(self.bin / "npm", r'''
 printf 'npm %s\n' "$*" >>"$INSTALL_LOG"
@@ -51,13 +51,39 @@ printf 'cache probe\n' >"$cache_dir/probe"
 read -r ignored || true
 [[ ${NPM_STATUS:-0} == 0 ]] || exit "$NPM_STATUS"
 [[ ${SKIP_BINARY:-0} == 0 ]] || exit 0
-mkdir -p "$HOME/.local/bin"
-printf '#!/bin/bash\n# release: %s\nexit 0\n' "${MOCK_RELEASE:-1}" >"$HOME/.local/bin/codex"
-chmod +x "$HOME/.local/bin/codex"
+binary=$HOME/.local/bin/codex
+target=../lib/node_modules/@openai/codex/bin/codex.js
+if [[ -e $binary || -L $binary ]]; then
+    if [[ ! -L $binary || $(readlink -- "$binary") != "$target" ]]; then
+        printf 'npm ERR! code EEXIST\n' >&2
+        exit 17
+    fi
+fi
+mkdir -p "$HOME/.local/bin" "$HOME/.local/lib/node_modules/@openai/codex/bin"
+printf '#!/bin/bash\n# release: %s\nexit 0\n' "${MOCK_RELEASE:-1}" >"$HOME/.local/lib/node_modules/@openai/codex/bin/codex.js"
+chmod +x "$HOME/.local/lib/node_modules/@openai/codex/bin/codex.js"
+ln -sf -- "$target" "$binary"
 ''')
         self.executable(self.bin / "curl", r'''
 printf 'curl %s\n' "$*" >>"$INSTALL_LOG"
-[[ $# == 4 && $1 == -fsSL && $2 == https://claude.ai/install.sh && $3 == -o ]] || exit 2
+[[ $# == 4 && $1 == -fsSL && $3 == -o ]] || exit 2
+if [[ $2 == https://chatgpt.com/codex/install.sh ]]; then
+    printf '%s\n' \
+        'set -eu' \
+        'printf "codex-installer\n" >>"$INSTALL_LOG"' \
+        '[ "$#" = 2 ] && [ "$1" = --release ] && [ "$2" = latest ]' \
+        '[ "$CODEX_NON_INTERACTIVE" = 1 ]' \
+        '[ "$CODEX_INSTALL_DIR" = "$HOME/.local/bin" ]' \
+        'read -r ignored || true' \
+        '[ "${CODEX_STATUS:-0}" = 0 ] || exit "$CODEX_STATUS"' \
+        'release_dir=${CODEX_HOME:-$HOME/.codex}/packages/standalone/releases/mock-${MOCK_RELEASE:-2}' \
+        'mkdir -p "$release_dir/bin"' \
+        'printf "#!/bin/sh\n# release: %s\nexit 0\n" "${MOCK_RELEASE:-2}" >"$release_dir/bin/codex"' \
+        'chmod +x "$release_dir/bin/codex"' \
+        'ln -sfn -- "$release_dir" "${CODEX_HOME:-$HOME/.codex}/packages/standalone/current"' >"$4"
+    exit "${CURL_STATUS:-0}"
+fi
+[[ $2 == https://claude.ai/install.sh ]] || exit 2
 printf '%s\n' \
     'printf "claude-installer\n" >>"$INSTALL_LOG"' \
     'read -r ignored || true' \
@@ -83,6 +109,25 @@ exit "${CURL_STATUS:-0}"
     def install_log(self):
         return self.log.read_text() if self.log.exists() else ""
 
+    def npm_codex(self):
+        self.executable(self.home / ".local/lib/node_modules/@openai/codex/bin/codex.js")
+        binary = self.home / ".local/bin/codex"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.symlink_to("../lib/node_modules/@openai/codex/bin/codex.js")
+        return binary
+
+    def standalone_codex(self, *, relative=False):
+        codex_root = Path(self.env.get("CODEX_HOME", self.home / ".codex"))
+        standalone = codex_root / "packages/standalone"
+        self.executable(standalone / "releases/old/bin/codex")
+        (standalone / "current").symlink_to("releases/old")
+        binary = self.home / ".local/bin/codex"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        target = ("../../.codex/packages/standalone/current/bin/codex" if relative
+                  else standalone / "current/bin/codex")
+        binary.symlink_to(target)
+        return binary
+
     def test_existing_programs_are_updated_without_confirmation(self):
         for cli in ("codex", "claude"):
             self.executable(self.bin / cli)
@@ -94,8 +139,8 @@ exit "${CURL_STATUS:-0}"
         self.assertEqual(self.install_log().count("claude-installer"), 1)
 
     def test_local_programs_are_found_and_path_configuration_is_idempotent(self):
-        for cli in ("codex", "claude"):
-            self.executable(self.home / ".local/bin" / cli)
+        self.npm_codex()
+        self.executable(self.home / ".local/bin/claude")
         first = self.run_script()
         bashrc = (self.home / ".bashrc").read_text()
         second = self.run_script()
@@ -152,7 +197,7 @@ exit "${CURL_STATUS:-0}"
         self.assertEqual(self.install_log().count("claude-installer"), 2)
 
     def test_update_does_not_consume_confirmation_for_missing_program(self):
-        self.executable(self.home / ".local/bin/codex")
+        self.npm_codex()
         result = self.run_script(answers="t\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Zaktualizowano codex", result.stdout)
@@ -168,8 +213,8 @@ exit "${CURL_STATUS:-0}"
         self.assertIn("Zaktualizowano claude", result.stdout)
 
     def test_failed_update_is_reported_even_if_old_program_is_still_available(self):
-        for cli in ("codex", "claude"):
-            self.executable(self.home / ".local/bin" / cli)
+        self.npm_codex()
+        self.executable(self.home / ".local/bin/claude")
         self.env["NPM_STATUS"] = "23"
         result = self.run_script()
         self.assertEqual(result.returncode, 1)
@@ -178,6 +223,81 @@ exit "${CURL_STATUS:-0}"
         self.assertIn("Zaktualizowano claude", result.stdout)
         self.assertTrue((self.home / ".local/bin/codex").exists())
         self.assertFalse(Path(self.cache_log.read_text().strip()).exists())
+
+    def test_standalone_codex_updates_without_npm_and_preserves_cli_confirmation(self):
+        binary = self.standalone_codex()
+        original_link = binary.readlink()
+        (self.bin / "npm").unlink()
+        result = self.run_script(answers="t\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Zaktualizowano codex", result.stdout)
+        self.assertIn("Zainstalowano claude", result.stdout)
+        self.assertEqual(result.stdout.count("Zainstalować"), 1)
+        self.assertIn("# release: 2", binary.read_text())
+        self.assertEqual(binary.readlink(), original_link)
+        self.env["MOCK_RELEASE"] = "3"
+        repeated = self.run_script()
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        self.assertIn("# release: 3", binary.read_text())
+        self.assertNotIn("npm", self.install_log())
+        self.assertEqual(self.install_log().count("codex-installer"), 2)
+        self.assertEqual(list(self.root.glob("tmp.*")), [])
+
+    def test_standalone_codex_is_recognized_through_relative_symlinks(self):
+        binary = self.standalone_codex(relative=True)
+        result = self.run_script(answers="n\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("# release: 2", binary.read_text())
+        self.assertNotIn("npm", self.install_log())
+
+    def test_standalone_codex_respects_custom_codex_home(self):
+        self.env["CODEX_HOME"] = str(self.home / "custom codex")
+        binary = self.standalone_codex()
+        result = self.run_script(answers="n\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("# release: 2", binary.read_text())
+        self.assertFalse((self.home / ".codex").exists())
+
+    def test_failed_standalone_update_preserves_old_binary_and_updates_claude(self):
+        binary = self.standalone_codex()
+        old_target = binary.resolve()
+        old_content = binary.read_bytes()
+        self.executable(self.home / ".local/bin/claude")
+        for variable in ("CURL_STATUS", "CODEX_STATUS"):
+            with self.subTest(variable=variable):
+                self.env[variable] = "22"
+                result = self.run_script()
+                del self.env[variable]
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("aktualizacja codex nie powiodła się", result.stderr)
+                self.assertNotIn("Zaktualizowano codex", result.stdout)
+                self.assertEqual(binary.resolve(), old_target)
+                self.assertEqual(binary.read_bytes(), old_content)
+                self.assertNotIn("npm", self.install_log())
+                self.assertEqual(list(self.root.glob("tmp.*")), [])
+                if variable == "CURL_STATUS":
+                    self.assertNotIn("codex-installer", self.install_log())
+                else:
+                    self.assertIn("Zaktualizowano claude", result.stdout)
+
+    def test_standalone_codex_requires_curl_without_falling_back_to_npm(self):
+        binary = self.standalone_codex()
+        old_target = binary.resolve()
+        (self.bin / "curl").unlink()
+        result = self.run_script(answers="n\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("wymaga curl", result.stderr)
+        self.assertEqual(binary.resolve(), old_target)
+        self.assertEqual(self.install_log(), "")
+
+    def test_inactive_standalone_install_does_not_change_npm_update_method(self):
+        binary = self.standalone_codex()
+        binary.unlink()
+        self.npm_codex()
+        result = self.run_script(answers="n\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("npm install", self.install_log())
+        self.assertNotIn("codex-installer", self.install_log())
 
     def test_failed_codex_install_does_not_block_claude(self):
         self.env["NPM_STATUS"] = "23"
